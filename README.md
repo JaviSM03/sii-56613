@@ -1,21 +1,15 @@
 # Alumno: Javier Serrano Molina 
 # Número de Matrícula: 56613
-# Práctica de Laboratorio 3 
+# Práctica de Laboratorio 4 
 # Profesor de Laboratorio: Imanol Izcara 
 
-# Sistemas Informáticos Industriales
+## Práctica 4 - Concurrencia
 
-Se ha realizado la tercera práctica de laboratorio donde se ha realizado una nueva modificación del programa suministrado basado en el juego Pong, que se describe como "tenis".
+En esta práctica hemos dividido el juego Pong en dos programas: `cliente` y `servidor`.
 
-## 📖 Descripción
+El servidor se encarga de calcular los movimientos y las colisiones, mientras que el cliente recibe las posiciones y envía las teclas mediante tuberías FIFO.
 
-En esta práctica hemos añadido un bot que controla automáticamente la raqueta del jugador 1 en el juego Pong.
+También hemos utilizado un hilo (`pthread`) para recibir las teclas sin detener el juego.
 
-Para ello, hemos utilizado memoria compartida mediante mmap(), permitiendo que el juego y el bot intercambien información sobre la posición de la pelota y los movimientos de la raqueta.
-
-Hemos creado DatosMemCompartida.h y bot.cpp, modificado Mundo.cpp y Mundo.h, y actualizado CMakeLists.txt.
-
-Además, hemos mantenido la comunicación FIFO con logger de la práctica anterior y comprobado que los tres programas funcionan correctamente y finalizan al llegar a 3 puntos.
----
-
+Además, hemos mantenido el `bot` y el `logger` de las prácticas anteriores, comprobando que los cuatro programas funcionan correctamente y terminan cuando un jugador llega a 3 puntos.
 

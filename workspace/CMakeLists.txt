@@ -1,27 +1,57 @@
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10)
+cmake_minimum_required(VERSION 3.10)
 
-PROJECT(TENIS)
+project(TENIS)
 
-# Directorio de archivos de cabecera
-INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/include)
+# Directorio de las cabeceras
+include_directories(${PROJECT_SOURCE_DIR}/include)
 
-# Archivos utilizados por el juego
-SET(COMMON_SRCS
-    src/Mundo.cpp
+# Libreria para trabajar con hilos
+find_package(Threads REQUIRED)
+
+# Archivos comunes del juego
+set(COMMON_SRCS
     src/Esfera.cpp
     src/Plano.cpp
     src/Raqueta.cpp
     src/Vector2D.cpp
 )
 
-# Programa principal
-ADD_EXECUTABLE(tenis src/tenis.cpp ${COMMON_SRCS})
 
-# Programa de comunicacion FIFO
-ADD_EXECUTABLE(logger src/logger.cpp)
+# PROGRAMA CLIENTE
 
-# Programa de memoria compartida
-ADD_EXECUTABLE(bot src/bot.cpp)
+add_executable(cliente
+    src/cliente.cpp
+    src/MundoCliente.cpp
+    ${COMMON_SRCS}
+)
 
-# Librerias graficas del juego
-TARGET_LINK_LIBRARIES(tenis glut GL GLU)
+target_link_libraries(cliente
+    glut GL GLU
+)
+
+# PROGRAMA SERVIDOR
+
+add_executable(servidor
+    src/servidor.cpp
+    src/MundoServidor.cpp
+    ${COMMON_SRCS}
+)
+
+target_link_libraries(servidor
+    glut GL GLU
+    Threads::Threads
+)
+
+
+# LOGGER - COMUNICACION FIFO
+
+add_executable(logger
+    src/logger.cpp
+)
+
+
+# BOT - MEMORIA COMPARTIDA
+
+add_executable(bot
+    src/bot.cpp
+)
