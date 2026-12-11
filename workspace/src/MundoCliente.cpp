@@ -1,7 +1,7 @@
 /*
- * Practica 4 - Sistemas Informaticos Industriales
+ * Practica 5 - Sistemas Informáticos Industriales
  * MundoCliente.cpp
- * Comunicacion cliente-servidor mediante FIFO
+ * Comunicación cliente-servidor mediante sockets TCP
  */
 
 #include "MundoCliente.h"
@@ -11,32 +11,85 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <cerrno>
+#include <sys/select.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
+#include <vector>
 #include <new>
 
 
-// NOMBRES DE LOS ARCHIVOS DE COMUNICACION
+// VARIABLES Y FUNCIONES AUXILIARES
 
 namespace
 {
-    const char* FIFO_POSICIONES = "FIFO_POSICIONES";
-    const char* FIFO_TECLAS = "FIFO_TECLAS";
     const char* ARCHIVO_MEMORIA = "memoriaCompartida";
+    const int PUERTO = 5000;
 
-    // Enviar una tecla al servidor
-    void enviarTecla(int descriptor, char tecla)
+    // Enviar una tecla por TCP
+    void enviarTecla(Socket& conexion, char tecla)
     {
-        if (descriptor >= 0)
+        if (conexion.Send(&tecla, 1) != 1)
         {
-            if (write(descriptor, &tecla, 1) < 0)
-            {
-                perror("Error al enviar tecla al servidor");
-            }
+            std::cerr << "Error enviando tecla" << std::endl;
         }
+    }
+
+    // Crear memoria compartida con el bot
+    void crearMemoriaBot(CMundo* mundo)
+    {
+        if (mundo->datos != NULL)
+        {
+            return;
+        }
+
+        int fd = open(
+            ARCHIVO_MEMORIA,
+            O_CREAT | O_RDWR | O_TRUNC,
+            0666
+        );
+
+        if (fd < 0)
+        {
+            perror("Error creando memoria compartida");
+            return;
+        }
+
+        if (ftruncate(fd, sizeof(DatosMemCompartida)) < 0)
+        {
+            perror("Error en ftruncate");
+            close(fd);
+            return;
+        }
+
+        void* direccion = mmap(
+            NULL,
+            sizeof(DatosMemCompartida),
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            fd,
+            0
+        );
+
+        close(fd);
+
+        if (direccion == MAP_FAILED)
+        {
+            perror("Error en mmap");
+            return;
+        }
+
+        mundo->datos = new (direccion) DatosMemCompartida;
+
+        mundo->datos->esfera = mundo->esfera;
+        mundo->datos->raqueta1 = mundo->jugador1;
+
+        // 99 significa que el bot aun no ha enviado
+        // ninguna acción.
+        mundo->datos->accion = 99;
     }
 }
 
@@ -47,29 +100,21 @@ CMundo::CMundo() :
     puntos1(0),
     puntos2(0),
     datos(NULL),
-    fd_posiciones(-1),
-    fd_teclas(-1)
+    numeroJugador(0),
+    conectado(false)
 {
     Init();
 }
 
 CMundo::~CMundo()
 {
-    // Cerrar la FIFO de posiciones
-    if (fd_posiciones >= 0)
+    // Cerrar la conexion TCP
+    if (conectado)
     {
-        close(fd_posiciones);
+        conexion.Close();
     }
 
-    // Cerrar y eliminar la FIFO de teclas
-    if (fd_teclas >= 0)
-    {
-        close(fd_teclas);
-    }
-
-    unlink(FIFO_TECLAS);
-
-    // Liberar memoria compartida del bot
+    // Liberar memoria compartida
     if (datos != NULL)
     {
         datos->~DatosMemCompartida();
@@ -77,11 +122,15 @@ CMundo::~CMundo()
         datos = NULL;
     }
 
-    unlink(ARCHIVO_MEMORIA);
+    // Solo el cliente 1 gestiona el archivo del bot
+    if (numeroJugador == 1)
+    {
+        unlink(ARCHIVO_MEMORIA);
+    }
 }
 
 
-// CONFIGURACION GRAFICA
+// CONFIGURACIÓN GRÁFICA
 
 void CMundo::InitGL()
 {
@@ -95,7 +144,7 @@ void CMundo::InitGL()
 }
 
 
-// MOSTRAR TEXTO EN LA PANTALLA
+// MOSTRAR TEXTO EN PANTALLA
 
 void print(char* texto, int posX, int posY,
            float rojo, float verde, float azul)
@@ -158,7 +207,6 @@ void print(char* texto, int posX, int posY,
 
 // DIBUJAR EL JUEGO
 
-
 void CMundo::OnDraw()
 {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -172,25 +220,28 @@ void CMundo::OnDraw()
         0.0, 1.0, 0.0
     );
 
-    // Marcador
     char marcador[100];
 
     std::snprintf(
-        marcador, sizeof(marcador),
-        "Jugador1: %d", puntos1
+        marcador,
+        sizeof(marcador),
+        "Jugador1: %d",
+        puntos1
     );
 
     print(marcador, 10, 0, 1, 1, 1);
 
     std::snprintf(
-        marcador, sizeof(marcador),
-        "Jugador2: %d", puntos2
+        marcador,
+        sizeof(marcador),
+        "Jugador2: %d",
+        puntos2
     );
 
     print(marcador, 650, 0, 1, 1, 1);
 
     // Dibujar campo
-    for (auto &pared : paredes)
+    for (auto& pared : paredes)
     {
         pared.Dibuja();
     }
@@ -198,7 +249,7 @@ void CMundo::OnDraw()
     fondo_izq.Dibuja();
     fondo_dcho.Dibuja();
 
-    // Dibujar los elementos del juego
+    // Dibujar jugadores y pelota
     jugador1.Dibuja();
     jugador2.Dibuja();
     esfera.Dibuja();
@@ -207,145 +258,240 @@ void CMundo::OnDraw()
 }
 
 
-// TEMPORIZADOR DEL CLIENTE
+// RECIBIR POSICIONES POR SOCKET
 
 void CMundo::OnTimer(int value)
 {
-    // Guardar datos recibidos hasta tener una linea completa
-    static std::string mensajesPendientes;
-    static bool conectado = false;
+    if (!conectado)
+    {
+        return;
+    }
 
     bool servidorDesconectado = false;
 
-    if (fd_posiciones >= 0)
+    int descriptor = conexion.GetDescriptor();
+
+    if (descriptor >= 0)
     {
-        char buffer[256];
-        ssize_t bytesLeidos;
-
-        // Leer los datos disponibles sin bloquear el juego
-        while ((bytesLeidos = read(
-                    fd_posiciones,
-                    buffer,
-                    sizeof(buffer))) > 0)
+        // Comprobar si el socket tiene datos
+        // sin bloquear la ventana del Pong.
+        while (true)
         {
-            conectado = true;
-            mensajesPendientes.append(buffer, bytesLeidos);
-        }
+            fd_set lectura;
+            FD_ZERO(&lectura);
+            FD_SET(descriptor, &lectura);
 
-        // Si el servidor cierra la tuberia
-        if (bytesLeidos == 0 && conectado)
-        {
-            servidorDesconectado = true;
-        }
+            timeval espera;
+            espera.tv_sec = 0;
+            espera.tv_usec = 0;
 
-        // Separar los mensajes terminados en salto de linea
-        size_t fin;
-
-        while ((fin = mensajesPendientes.find('\n'))
-               != std::string::npos)
-        {
-            std::string linea =
-                mensajesPendientes.substr(0, fin);
-
-            mensajesPendientes.erase(0, fin + 1);
-
-            // Mensaje especial de fin de partida
-            if (linea == "FIN")
-            {
-                std::exit(EXIT_SUCCESS);
-            }
-
-            // Datos enviados desde el servidor
-            float bolaX, bolaY;
-            float j1x1, j1y1, j1x2, j1y2;
-            float j2x1, j2y1, j2x2, j2y2;
-            int marcador1, marcador2;
-
-            int recibidos = std::sscanf(
-                linea.c_str(),
-                "%f %f %f %f %f %f %f %f %f %f %d %d",
-                &bolaX, &bolaY,
-                &j1x1, &j1y1, &j1x2, &j1y2,
-                &j2x1, &j2y1, &j2x2, &j2y2,
-                &marcador1, &marcador2
+            int disponibles = select(
+                descriptor + 1,
+                &lectura,
+                NULL,
+                NULL,
+                &espera
             );
 
-            if (recibidos == 12)
+            if (disponibles <= 0)
             {
-                // Posicion de la pelota
-                esfera.centro.x = bolaX;
-                esfera.centro.y = bolaY;
-
-                // Posicion del jugador 1
-                jugador1.x1 = j1x1;
-                jugador1.y1 = j1y1;
-                jugador1.x2 = j1x2;
-                jugador1.y2 = j1y2;
-
-                // Posicion del jugador 2
-                jugador2.x1 = j2x1;
-                jugador2.y1 = j2y1;
-                jugador2.x2 = j2x2;
-                jugador2.y2 = j2y2;
-
-                // Actualizar puntuaciones
-                puntos1 = marcador1;
-                puntos2 = marcador2;
+                break;
             }
+
+            char buffer[512];
+
+            int recibidos = conexion.Receive(
+                buffer,
+                sizeof(buffer)
+            );
+
+            if (recibidos <= 0)
+            {
+                servidorDesconectado = true;
+                break;
+            }
+
+            // TCP puede entregar mensajes incompletos
+            // o varios mensajes juntos.
+            mensajesPendientes.append(
+                buffer,
+                recibidos
+            );
         }
     }
 
-    // Terminar si se ha cerrado la comunicacion
+    // Procesar mensajes completos
+    size_t fin;
+
+    while ((fin = mensajesPendientes.find('\n'))
+           != std::string::npos)
+    {
+        std::string linea =
+            mensajesPendientes.substr(0, fin);
+
+        mensajesPendientes.erase(0, fin + 1);
+
+        // Identificación del jugador
+        if (linea.find("JUGADOR ") == 0)
+        {
+            int jugador = 0;
+
+            if (std::sscanf(
+                    linea.c_str(),
+                    "JUGADOR %d",
+                    &jugador
+                ) == 1)
+            {
+                numeroJugador = jugador;
+
+                std::cout
+                    << "Conectado como jugador "
+                    << numeroJugador
+                    << std::endl;
+
+                // El bot controla al jugador 1
+                if (numeroJugador == 1)
+                {
+                    crearMemoriaBot(this);
+                }
+            }
+
+            continue;
+        }
+
+        // Final de partida
+        if (linea == "FIN")
+        {
+            std::cout
+                << "Partida finalizada"
+                << std::endl;
+
+            std::exit(EXIT_SUCCESS);
+        }
+
+        // Posiciones enviadas por el servidor
+        float bolaX, bolaY;
+
+        float j1x1, j1y1, j1x2, j1y2;
+        float j2x1, j2y1, j2x2, j2y2;
+
+        int marcador1, marcador2;
+
+        int cantidad = std::sscanf(
+            linea.c_str(),
+            "%f %f %f %f %f %f %f %f %f %f %d %d",
+            &bolaX, &bolaY,
+            &j1x1, &j1y1, &j1x2, &j1y2,
+            &j2x1, &j2y1, &j2x2, &j2y2,
+            &marcador1, &marcador2
+        );
+
+        if (cantidad == 12)
+        {
+            // Pelota
+            esfera.centro.x = bolaX;
+            esfera.centro.y = bolaY;
+
+            // Jugador 1
+            jugador1.x1 = j1x1;
+            jugador1.y1 = j1y1;
+            jugador1.x2 = j1x2;
+            jugador1.y2 = j1y2;
+
+            // Jugador 2
+            jugador2.x1 = j2x1;
+            jugador2.y1 = j2y1;
+            jugador2.x2 = j2x2;
+            jugador2.y2 = j2y2;
+
+            // Puntuaciones
+            puntos1 = marcador1;
+            puntos2 = marcador2;
+        }
+    }
+
+    // Detectar cierre del servidor
     if (servidorDesconectado)
     {
+        std::cout
+            << "Servidor desconectado"
+            << std::endl;
+
         std::exit(EXIT_SUCCESS);
     }
 
-  
-    // COMUNICACION CON EL BOT
 
-    if (datos != NULL)
+    // COMUNICACIÓN CON EL BOT
+
+    if (numeroJugador == 1 && datos != NULL)
     {
-        // Enviar posiciones al bot
+        // Actualizar las posiciones compartidas
         datos->esfera = esfera;
         datos->raqueta1 = jugador1;
 
-        // Leer la accion decidida por el bot
-        if (datos->accion == 1)
+        // Leer la acción del bot
+        int accion = datos->accion;
+
+        if (accion == 1)
         {
-            enviarTecla(fd_teclas, 'w');
+            enviarTecla(conexion, 'w');
         }
-        else if (datos->accion == -1)
+        else if (accion == -1)
         {
-            enviarTecla(fd_teclas, 's');
+            enviarTecla(conexion, 's');
         }
-        else
+        else if (accion == 0)
         {
-            // 'x' significa parar la primera raqueta
-            enviarTecla(fd_teclas, 'x');
+            enviarTecla(conexion, 'x');
         }
+
+        // Si acción == 99, el bot todavía
+        // no esta conectado.
     }
 }
 
 
 // ENVIAR TECLAS AL SERVIDOR
 
-void CMundo::OnKeyboardDown(unsigned char tecla,
-                             int x, int y)
+void CMundo::OnKeyboardDown(
+    unsigned char tecla,
+    int x,
+    int y
+)
 {
+    if (!conectado || numeroJugador == 0)
+    {
+        return;
+    }
+
+    // Cada cliente controla su propia raqueta.
+    // Admitimos W/S y O/L para mayor comodidad.
+
     switch (tecla)
     {
         case 'w':
-        case 's':
+        case 'W':
         case 'o':
+        case 'O':
+            enviarTecla(conexion, 'w');
+            break;
+
+        case 's':
+        case 'S':
         case 'l':
-            enviarTecla(fd_teclas, tecla);
+        case 'L':
+            enviarTecla(conexion, 's');
+            break;
+
+        case 'x':
+        case 'X':
+            enviarTecla(conexion, 'x');
             break;
     }
 }
 
 
-// INICIALIZACION DEL CLIENTE
+// INICIALIZACIÓN DEL CLIENTE
 
 void CMundo::Init()
 {
@@ -393,80 +539,78 @@ void CMundo::Init()
     jugador2.x2 = 6;
     jugador2.y2 = 1;
 
-   
-    // CREAR MEMORIA COMPARTIDA PARA EL BOT
- 
-    int fd_memoria = open(
-        ARCHIVO_MEMORIA,
-        O_CREAT | O_RDWR | O_TRUNC,
-        0666
+
+    // IDENTIFICACIÓN DEL CLIENTE
+
+    std::cout
+        << "Introduce tu nombre: ";
+
+    std::getline(std::cin, nombre);
+
+    if (nombre.empty())
+    {
+        nombre = "Jugador";
+    }
+
+
+    // CONECTAR CON EL SERVIDOR
+
+    std::string ip;
+
+    std::cout
+        << "IP del servidor (Enter = 127.0.0.1): ";
+
+    std::getline(std::cin, ip);
+
+    if (ip.empty())
+    {
+        ip = "127.0.0.1";
+    }
+
+    std::vector<char> direccion(
+        ip.begin(),
+        ip.end()
     );
 
-    if (fd_memoria < 0)
+    direccion.push_back('\0');
+
+    std::cout
+        << "Conectando con "
+        << ip
+        << ":"
+        << PUERTO
+        << std::endl;
+
+    if (conexion.Connect(
+            direccion.data(),
+            PUERTO
+        ) != 0)
     {
-        perror("Error al crear memoria compartida");
-    }
-    else
-    {
-        if (ftruncate(fd_memoria,
-                      sizeof(DatosMemCompartida)) < 0)
-        {
-            perror("Error en ftruncate");
-        }
-        else
-        {
-            void* direccion = mmap(
-                NULL,
-                sizeof(DatosMemCompartida),
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                fd_memoria,
-                0
-            );
+        std::cerr
+            << "No se pudo conectar al servidor"
+            << std::endl;
 
-            if (direccion == MAP_FAILED)
-            {
-                perror("Error en mmap");
-            }
-            else
-            {
-                datos = new (direccion) DatosMemCompartida;
-
-                datos->esfera = esfera;
-                datos->raqueta1 = jugador1;
-                datos->accion = 0;
-            }
-        }
-
-        close(fd_memoria);
+        std::exit(EXIT_FAILURE);
     }
 
-    // ABRIR FIFO PARA RECIBIR POSICIONES
+    conectado = true;
 
-    fd_posiciones = open(
-        FIFO_POSICIONES,
-        O_RDONLY | O_NONBLOCK
-    );
+    // Enviar nuestro nombre al servidor
+    std::string saludo = "NOMBRE " + nombre + "\n";
 
-    if (fd_posiciones < 0)
+    if (conexion.Send(
+            &saludo[0],
+            static_cast<int>(saludo.size())
+        ) < 0)
     {
-        perror("No se pudo abrir FIFO_POSICIONES");
+        std::cerr
+            << "Error enviando nombre"
+            << std::endl;
+
+        std::exit(EXIT_FAILURE);
     }
 
-  
-    // CREAR FIFO PARA ENVIAR TECLAS
-  
-    unlink(FIFO_TECLAS);
-
-    if (mkfifo(FIFO_TECLAS, 0666) < 0)
-    {
-        perror("No se pudo crear FIFO_TECLAS");
-    }
-
-    fd_teclas = open(FIFO_TECLAS, O_WRONLY);
-
-    if (fd_teclas < 0)
-    {
-        perror("No se pudo abrir FIFO_TECLAS");
-    }
+    std::cout
+        << "Conexion TCP establecida"
+        << std::endl;
 }

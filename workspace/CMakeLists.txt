@@ -14,10 +14,12 @@ set(COMMON_SRCS
     src/Plano.cpp
     src/Raqueta.cpp
     src/Vector2D.cpp
+    src/Socket.cpp
 )
 
-
-# PROGRAMA CLIENTE
+# ==========================================
+# CLIENTE
+# ==========================================
 
 add_executable(cliente
     src/cliente.cpp
@@ -29,7 +31,9 @@ target_link_libraries(cliente
     glut GL GLU
 )
 
-# PROGRAMA SERVIDOR
+# ==========================================
+# SERVIDOR
+# ==========================================
 
 add_executable(servidor
     src/servidor.cpp
@@ -42,15 +46,17 @@ target_link_libraries(servidor
     Threads::Threads
 )
 
-
-# LOGGER - COMUNICACION FIFO
+# ==========================================
+# LOGGER
+# ==========================================
 
 add_executable(logger
     src/logger.cpp
 )
 
-
-# BOT - MEMORIA COMPARTIDA
+# ==========================================
+# BOT
+# ==========================================
 
 add_executable(bot
     src/bot.cpp

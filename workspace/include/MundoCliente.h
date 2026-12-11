@@ -1,10 +1,13 @@
 #pragma once
 
-// Practica 4 - Mundo cliente
+// Practica 5 - Mundo cliente con sockets
 
 #include <vector>
+#include <string>
+
 #include "Plano.h"
 #include "DatosMemCompartida.h"
+#include "Socket.h"
 
 class CMundo
 {
@@ -34,7 +37,16 @@ public:
     // Memoria compartida con el bot
     DatosMemCompartida* datos;
 
-    // Comunicacion FIFO con el servidor
-    int fd_posiciones;
-    int fd_teclas;
+    // Socket de comunicacion con el servidor
+    Socket conexion;
+
+    // Identificacion del cliente
+    std::string nombre;
+    int numeroJugador;
+
+    // Estado de la conexion
+    bool conectado;
+
+    // Guardar mensajes incompletos recibidos por TCP
+    std::string mensajesPendientes;
 };
